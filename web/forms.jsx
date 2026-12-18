@@ -107,14 +107,24 @@ const trimmed = (data, key) => value(data, key).trim();
 export function Login({ close, refresh }) {
   return (
     <Modal
-      title="管理员登录"
+      title="账号登录"
       submit="登录"
       onClose={close}
       onSubmit={async (data) => {
-        await api("/api/login", { password: value(data, "password") });
+        await api("/api/login", {
+          username: trimmed(data, "username"),
+          password: value(data, "password"),
+        });
         if (!(await refresh())) throw new Error("登录状态未生效。");
       }}
     >
+      <Input
+        label="用户名"
+        name="username"
+        defaultValue="admin"
+        autoComplete="username"
+        required
+      />
       <Input
         name="password"
         label="密码"
@@ -205,7 +215,7 @@ export function EditItem({ release: r, item, close, mutate, onSaved }) {
             action: item ? "change_item" : "add_item",
             release_id: r.id,
             ...(item
-              ? { item_id: item.id }
+              ? { item_id: item.id, expected_revision: r.revision }
               : { url: url.trim(), title: trimmed(data, "title") }),
             lane,
             summary: value(data, "summary"),
@@ -309,8 +319,9 @@ function fileBase64(file) {
     reader.readAsDataURL(file);
   });
 }
-export function Upload({ release: r, close, mutate }) {
-  const [scope, setScope] = useState("item");
+export function Upload({ release: r, close, mutate, item, batch }) {
+  const [scope, setScope] = useState(batch ? "batch" : "item");
+  const [status, setStatus] = useState("untested");
   const options = {
     "": "不关联",
     ...Object.fromEntries(
@@ -366,7 +377,8 @@ export function Upload({ release: r, close, mutate }) {
           name="status"
           label="结果"
           options={results}
-          defaultValue="untested"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
         />
         <Select
           name="scope"
@@ -386,12 +398,24 @@ export function Upload({ release: r, close, mutate }) {
         name="item_id"
         label="关联条目（仅单项测试）"
         options={options}
-        defaultValue=""
+        defaultValue={item?.id ?? ""}
         disabled={scope !== "item"}
       />
       <div className="field-pair">
-        <Input name="engine_sha" label="后端 dev SHA" maxLength={40} />
-        <Input name="chat_sha" label="前端 main SHA" maxLength={40} />
+        <Input
+          name="engine_sha"
+          label="后端 dev SHA"
+          maxLength={40}
+          required={scope === "batch" && status === "pass"}
+          pattern="[0-9a-f]{40}"
+        />
+        <Input
+          name="chat_sha"
+          label="前端 main SHA"
+          maxLength={40}
+          required={scope === "batch" && status === "pass"}
+          pattern="[0-9a-f]{40}"
+        />
       </div>
       <Input
         name="files"
@@ -427,7 +451,7 @@ export function Approve({ release: r, close, mutate }) {
     </Modal>
   );
 }
-export function Rules({ current, mutate, notify }) {
+export function Rules({ admin, current, mutate, notify }) {
   const [busy, setBusy] = useState(false);
   async function save(e) {
     e.preventDefault();
@@ -462,6 +486,7 @@ export function Rules({ current, mutate, notify }) {
               <TextArea
                 name={name}
                 label={label}
+                readOnly={!admin}
                 defaultValue={current?.[name] || ""}
                 maxLength={6000}
               />
@@ -469,7 +494,12 @@ export function Rules({ current, mutate, notify }) {
           ))}
         </div>
         <div className="bar">
-          <button className="btn primary" type="submit" disabled={busy}>
+          <button
+            className="btn primary"
+            type="submit"
+            hidden={!admin}
+            disabled={busy || !admin}
+          >
             保存规则
           </button>
         </div>

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 pub fn required<'a>(v: &'a Value, k: &str, max: usize) -> Result<&'a str, Error> {
     let a = v[k]
         .as_str()
@@ -287,6 +287,10 @@ impl Store {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut d = Self::read(&t)?;
+        let source =
+            v["_source"]
+                .as_str()
+                .unwrap_or(if actor == Actor::Mcp { "mcp" } else { "admin" });
         let result = match op {
             "create_release" => {
                 let version = required(v, "version", 80)?;
@@ -301,18 +305,35 @@ impl Store {
                     return Err(conflict("版本已存在"));
                 }
                 let id = next(&mut d);
-                let r = json!({"id":id,"version":version,"summary":optional(v,"summary",3000)?,"status":"draft","revision":1,"items":[],"records":[],"approved_at":null});
+                let r = json!({"source":source,"id":id,"version":version,"summary":optional(v,"summary",3000)?,"status":"draft","revision":1,"items":[],"records":[],"approved_at":null});
                 d["releases"].as_array_mut().unwrap().push(r.clone());
                 r
             }
             "add_item" | "change_item" => {
-                if op == "change_item" && actor != Actor::Admin {
-                    return Err(Error(
-                        StatusCode::FORBIDDEN,
-                        "仅管理员可调整现有条目".into(),
-                    ));
-                }
                 let release_id = integer(v, "release_id")?;
+                if op == "change_item"
+                    && (actor == Actor::Mcp || v.get("expected_revision").is_some())
+                    && get(&d, release_id)?["revision"] != integer(v, "expected_revision")?
+                {
+                    return Err(conflict("版本已更新，请刷新页面或重新读取变更"));
+                }
+                let mut patch;
+                let v = if op == "change_item" && actor == Actor::Mcp {
+                    let release = get(&d, release_id)?;
+                    let item = integer(v, "item_id")?;
+                    patch = arr(release, "items")
+                        .iter()
+                        .find(|x| x["id"] == item)
+                        .cloned()
+                        .ok_or_else(|| bad("条目不存在"))?;
+                    patch
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(v.as_object().unwrap().clone());
+                    &patch
+                } else {
+                    v
+                };
                 let id = if op == "add_item" {
                     next(&mut d)
                 } else {
@@ -407,6 +428,7 @@ impl Store {
                 if previous.as_ref() == Some(&x) {
                     return Ok(x);
                 }
+                x["source"] = json!(source);
                 let items = r["items"].as_array_mut().unwrap();
                 if let Some(slot) = items.iter_mut().find(|p| p["id"] == id) {
                     *slot = x.clone()
@@ -496,7 +518,7 @@ impl Store {
                     }
                     Some(i)
                 };
-                let proof = json!({"id":id,"label":label,"status":status,"scope":scope,"summary":summary,"revision":rev,"engine_sha":e,"chat_sha":c,"attachments":files,"created_at":now(),"item_id":item_id,"submitted_by":if actor==Actor::Mcp{"mcp"}else{"admin"}});
+                let proof = json!({"id":id,"label":label,"status":status,"scope":scope,"summary":summary,"revision":rev,"engine_sha":e,"chat_sha":c,"attachments":files,"created_at":now(),"item_id":item_id,"submitted_by":source});
                 let r = get_mut(&mut d, release_id)?;
                 if scope == "batch" && !r["approved_at"].is_null() {
                     r["status"] = json!("paused");

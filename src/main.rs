@@ -1,3 +1,5 @@
+mod access;
+use access::user;
 mod mcp;
 mod store;
 use axum::{
@@ -20,6 +22,7 @@ use subtle::ConstantTimeEq;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Actor {
     Admin,
+    Reviewer,
     Mcp,
 }
 #[derive(Debug)]
@@ -49,7 +52,7 @@ fn unauthorized() -> Error {
 pub struct App {
     db: Arc<Mutex<Store>>,
     password: Arc<[u8; 32]>,
-    session: Arc<Mutex<Option<(String, Instant)>>>,
+    session: Arc<Mutex<std::collections::HashMap<String, access::Session>>>,
     login: Arc<Mutex<(Instant, u32)>>,
     pub mcp_token: Option<String>,
     origin: String,
@@ -64,18 +67,6 @@ fn equal(a: &str, b: &str) -> bool {
     let b = Sha256::digest(b.as_bytes());
     bool::from(a.ct_eq(&b))
 }
-pub fn mcp_auth(s: &App, h: &HeaderMap) -> bool {
-    let origin_ok = h
-        .get(header::ORIGIN)
-        .is_none_or(|v| v.to_str().ok() == Some(s.origin.as_str()));
-    origin_ok
-        && s.mcp_token.as_ref().is_some_and(|t| {
-            h.get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .is_some_and(|v| equal(v, t))
-        })
-}
 fn mutating(s: &App, h: &HeaderMap) -> Result<(), Error> {
     if h.get("x-desk-request").and_then(|x| x.to_str().ok()) != Some("1")
         || h.get(header::ORIGIN)
@@ -85,23 +76,6 @@ fn mutating(s: &App, h: &HeaderMap) -> Result<(), Error> {
         return Err(Error(StatusCode::FORBIDDEN, "请求来源无效".into()));
     }
     Ok(())
-}
-fn admin(s: &App, h: &HeaderMap) -> Result<(), Error> {
-    let cookies = h
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let id = cookies
-        .split(';')
-        .find_map(|p| p.trim().strip_prefix("desk_session="));
-    let x = s.session.lock().unwrap();
-    if let (Some(sid), Some((expected, expires))) = (id, x.as_ref())
-        && *expires > Instant::now()
-        && equal(sid, expected)
-    {
-        return Ok(());
-    }
-    Err(unauthorized())
 }
 fn cookie(s: &App, id: &str, max: u32) -> String {
     format!(
@@ -115,32 +89,21 @@ async fn login(
     Json(v): Json<Value>,
 ) -> Result<Response, Error> {
     mutating(&s, &h)?;
-    let mut gate = s.login.lock().unwrap();
-    if gate.0.elapsed() >= Duration::from_secs(60) {
-        *gate = (Instant::now(), 0)
-    }
-    if gate.1 >= 15 {
-        return Err(Error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "尝试次数过多，请稍后重试".into(),
-        ));
-    }
-    let p = required(&v, "password", 512)?;
-    if !bool::from(
-        Sha256::digest(p.as_bytes())
-            .as_slice()
-            .ct_eq(s.password.as_slice()),
-    ) {
+    {
+        let mut gate = s.login.lock().unwrap();
+        if gate.0.elapsed() >= Duration::from_secs(60) {
+            *gate = (Instant::now(), 0)
+        }
+        if gate.1 >= 15 {
+            return Err(Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "尝试次数过多，请稍后重试".into(),
+            ));
+        }
         gate.1 += 1;
-        return Err(unauthorized());
     }
-    gate.1 = 0;
-    let id = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    *s.session.lock().unwrap() = Some((id.clone(), Instant::now() + Duration::from_secs(28800)));
+    let id = access::authenticate(&s, &v).await?;
+    s.login.lock().unwrap().1 = 0;
     Ok((
         [(header::SET_COOKIE, cookie(&s, &id, 28800))],
         Json(json!({"ok":true})),
@@ -149,8 +112,7 @@ async fn login(
 }
 async fn logout(State(s): State<App>, h: HeaderMap) -> Result<Response, Error> {
     mutating(&s, &h)?;
-    admin(&s, &h)?;
-    *s.session.lock().unwrap() = None;
+    s.session.lock().unwrap().remove(access::sid(&h)?);
     Ok((
         [(header::SET_COOKIE, cookie(&s, "", 0))],
         Json(json!({"ok":true})),
@@ -164,8 +126,10 @@ pub fn model_overview(s: &App) -> Result<Value, Error> {
     s.db.lock().unwrap().desk(false)
 }
 async fn overview(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Error> {
-    admin(&s, &h)?;
-    Ok(Json(desk(&s)?))
+    let u = user(&s, &h)?;
+    let mut d = desk(&s)?;
+    d["me"] = json!({"name":u.name,"role":u.role});
+    Ok(Json(d))
 }
 async fn public(State(s): State<App>) -> Result<Json<Value>, Error> {
     Ok(Json(s.db.lock().unwrap().public()?))
@@ -176,15 +140,23 @@ async fn action(
     Json(v): Json<Value>,
 ) -> Result<Json<Value>, Error> {
     mutating(&s, &h)?;
-    admin(&s, &h)?;
-    Ok(Json(perform(&s, v, Actor::Admin).await?))
+    let u = user(&s, &h)?;
+    let actor = if u.role == "admin" {
+        Actor::Admin
+    } else {
+        Actor::Reviewer
+    };
+    let mut v = v;
+    required(&v, "action", 50)?;
+    v["_source"] = json!(format!("user:{}", u.name));
+    Ok(Json(perform(&s, v, actor).await?))
 }
 async fn evidence(
     State(s): State<App>,
     h: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<Response, Error> {
-    admin(&s, &h)?;
+    user(&s, &h)?;
     let (mime, data) = s.db.lock().unwrap().evidence(id)?;
     let disposition = if mime.starts_with("image/") {
         "inline"
@@ -304,6 +276,10 @@ async fn sync_history(s: &App) -> Result<Value, Error> {
 }
 pub async fn perform(s: &App, v: Value, actor: Actor) -> Result<Value, Error> {
     let op = required(&v, "action", 50)?;
+    if actor == Actor::Reviewer && !matches!(op, "add_item" | "change_item" | "upload_test_record")
+    {
+        return Err(Error(StatusCode::FORBIDDEN, "仅管理员可执行此操作".into()));
+    }
     if op == "sync_history" {
         if actor != Actor::Admin {
             return Err(Error(
@@ -369,7 +345,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let password = env::var("DESK_ADMIN_PASSWORD")?;
     let mcp_token = env::var("DESK_MCP_TOKEN").ok().filter(|v| !v.is_empty());
-    if password.len() < 16
+    if password.trim() != password
+        || password.len() > 512
+        || password.len() < 16
         || mcp_token
             .as_ref()
             .is_some_and(|x| x.len() < 32 || equal(x, &password))
@@ -390,10 +368,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if repos[0].eq_ignore_ascii_case(&repos[1]) || repos.iter().any(|r| !store::repo_ok(r)) {
         return Err("Invalid configured GitHub repositories".into());
     }
+    let db = Store::open(&db)?;
+    access::init(&db)?;
     let app = App {
-        db: Arc::new(Mutex::new(Store::open(&db)?)),
+        db: Arc::new(Mutex::new(db)),
         password: Arc::new(Sha256::digest(password.as_bytes()).into()),
-        session: Arc::new(Mutex::new(None)),
+        session: Default::default(),
         login: Arc::new(Mutex::new((Instant::now(), 0))),
         mcp_token,
         origin,
@@ -411,6 +391,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/", get(page))
         .route("/releases", get(page))
         .route("/rules", get(page))
+        .route("/users", get(page))
+        .route("/api/access", get(access::list).post(access::manage))
         .route("/queue", get(page))
         .route("/evidence", get(page))
         .route(

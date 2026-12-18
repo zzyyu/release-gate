@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   txt,
   btn,
@@ -13,32 +14,28 @@ import {
   results,
   releases,
 } from "./shared.jsx";
-function ItemCard({ release: r, item, preview, activeItem, onOpen, onEdit }) {
+function ItemCard({ release: r, item, activeItem, onOpen, onEdit }) {
   const ref = refName(item);
   const deps = prRefs(r, item.depends_on || []),
     fixes = prRefs(r, item.resolved_by || []);
   return (
     <article
       className="queue-row"
-      data-selected={!preview && item.id === activeItem ? "true" : null}
+      data-selected={item.id === activeItem ? "true" : null}
     >
       <div className="row-ref">{link(ref, item.url, "ref")}</div>
       <div className="row-story">
         <h3>
-          {preview ? (
-            <a href={where("/queue", r, item.id)}>{item.title}</a>
-          ) : (
-            <button
-              type="button"
-              className="row-open"
-              aria-pressed={String(item.id === activeItem)}
-              onClick={() => onOpen(item.id)}
-            >
-              {item.title}
-            </button>
-          )}
+          <button
+            type="button"
+            className="row-open"
+            aria-pressed={String(item.id === activeItem)}
+            onClick={() => onOpen(item.id)}
+          >
+            {item.title}
+          </button>
         </h3>
-        {(preview || item.id !== activeItem) &&
+        {item.id !== activeItem &&
           item.summary &&
           txt(item.summary, "row-note")}
         {deps.length > 0 && <p className="row-links">前置{deps}</p>}
@@ -54,11 +51,9 @@ function ItemCard({ release: r, item, preview, activeItem, onOpen, onEdit }) {
           </details>
         )}
       </div>
-      {preview
-        ? null
-        : btn("编辑", () => onEdit(item), "mini", {
-            "aria-label": "编辑 " + ref,
-          })}
+      {btn("编辑", () => onEdit(item), "mini", {
+        "aria-label": "编辑 " + ref,
+      })}
     </article>
   );
 }
@@ -68,6 +63,9 @@ function Queue({
   activeLane,
   activeItem,
   queueFilter,
+  kind,
+  onKind,
+  onClear,
   searchTerm,
   onOpen,
   onEdit,
@@ -76,27 +74,112 @@ function Queue({
   onSearch,
 }) {
   const rows = (r.items || []).filter(isOpen);
-  const visibleLane = preview ? "pending" : activeLane;
-  const visibleRows = rows.filter((x) => x.lane === visibleLane);
+  const [overview, setOverview] = useState("all");
+  const visibleLane = preview ? overview : activeLane;
+  const visibleRows = rows.filter(
+    (x) => visibleLane === "all" || x.lane === visibleLane,
+  );
   const tabs = (
     <nav className="queue-tabs" aria-label="归属筛选">
-      {Object.entries(lanes).map(([k, v]) => (
-        <button
-          key={k}
-          type="button"
-          aria-pressed={String(activeLane === k)}
-          data-lane={k}
-          onClick={() => onLane(k)}
-        >
-          {v}
-          <span>{rows.filter((x) => x.lane === k).length}</span>
-        </button>
-      ))}
+      {Object.entries(preview ? { all: "全部", ...lanes } : lanes).map(
+        ([k, v]) => (
+          <button
+            key={k}
+            type="button"
+            aria-pressed={String(visibleLane === k)}
+            data-lane={k}
+            onClick={() => (preview ? setOverview(k) : onLane(k))}
+          >
+            {v}
+            <span>
+              {rows.filter((x) => k === "all" || x.lane === k).length}
+            </span>
+          </button>
+        ),
+      )}
     </nav>
   );
+  if (preview) {
+    const latest = new Map(
+      r.records
+        .filter((t) => t.scope === "item" && t.item_id)
+        .map((t) => [t.item_id, t]),
+    );
+    const target =
+      Object.keys(lanes).find((k) => visibleRows.some((x) => x.lane === k)) ||
+      "pending";
+    return (
+      <section className="changes surface" aria-label="版本变更">
+        <div className="toolbar">
+          {tabs}
+          <div className="actions">
+            {btn("添加变更", () => onEdit())}
+            <a
+              className="btn primary"
+              href={where("/queue", r) + "&lane=" + target}
+            >
+              进入评审
+            </a>
+          </div>
+        </div>
+        {visibleRows.length ? (
+          <table>
+            <thead>
+              <tr>
+                {[
+                  "仓库",
+                  "编号",
+                  "标题",
+                  "评审意见",
+                  "归属",
+                  "单项测试",
+                  "Head",
+                ].map((t) => (
+                  <th scope="col" key={t}>
+                    {t}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((x) => {
+                const t = latest.get(x.id);
+                return (
+                  <tr key={x.id}>
+                    <td>{x.repo === "engine" ? "后端" : "前端"}</td>
+                    <td>{link(refName(x), x.url, "ref")}</td>
+                    <td>
+                      <a href={where("/queue", r, x.id)} title={x.title}>
+                        {x.title}
+                      </a>
+                    </td>
+                    <td title={x.summary}>{x.summary || "—"}</td>
+                    <td data-lane-name={x.lane}>{lanes[x.lane]}</td>
+                    <td title={t?.label}>
+                      {t
+                        ? t.revision === r.revision
+                          ? results[t.status]
+                          : "已过期"
+                        : "—"}
+                    </td>
+                    <td title={x.head}>
+                      <code>{x.head?.slice(0, 7) || "—"}</code>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          empty("暂无变更")
+        )}
+      </section>
+    );
+  }
   const field = (
     <input
       name="query"
+      key={searchTerm}
       aria-label="查找 PR 或 Issue"
       placeholder="编号、标题或评审意见"
       type="search"
@@ -133,133 +216,102 @@ function Queue({
         查找
       </button>
       {filter}
+      <select
+        aria-label="筛选类型"
+        value={kind}
+        onChange={(e) => onKind(e.target.value)}
+      >
+        <option value="all">全部类型</option>
+        <option value="pr">PR</option>
+        <option value="issue">Issue</option>
+      </select>
     </form>
   );
   const out = visibleRows.filter(
     (x) =>
-      preview ||
-      ((queueFilter === "all" || queueFilter === x.repo) &&
-        (!searchTerm ||
-          [x.title, x.summary, x.number, refName(x)]
-            .join(" ")
-            .toLowerCase()
-            .includes(searchTerm.toLowerCase().replace(/^#(?=\d)/, "")))),
+      (kind === "all" || kind === x.kind) &&
+      (queueFilter === "all" || queueFilter === x.repo) &&
+      (!searchTerm ||
+        [x.title, x.summary, x.number, refName(x)]
+          .join(" ")
+          .toLowerCase()
+          .includes(searchTerm.toLowerCase().replace(/^#(?=\d)/, ""))),
   );
-  const first = preview ? out.slice(0, 6) : out;
   return (
-    <section className="queue surface" aria-labelledby="queue-heading">
-      <div className="section-head">
-        <div>
-          <h2 id="queue-heading">{preview ? "待处理变更" : "变更清单"}</h2>
-          {preview && out.length > 6 && txt("显示前 6 项", "meta")}
-        </div>
-        {preview ? (
-          <a className="btn" href={where("/queue", r)}>
-            进入评审
-          </a>
-        ) : (
-          btn("添加 PR 或 Issue", () => onEdit(), "primary")
-        )}
+    <section className="queue surface" aria-label="变更清单">
+      <div className="toolbar">
+        {tabs}
+        {btn("添加 PR 或 Issue", () => onEdit(), "primary")}
       </div>
-      {preview ? null : tabs}
-      {preview ? null : search}
-      {first.length
-        ? [
-            ["engine", "后端", "dev"],
-            ["chat", "前端", "main"],
-          ]
-            .filter(([k]) => first.some((x) => x.repo === k))
-            .map(([repo, label, branch]) => (
-              <section key={repo} className="repo-group">
-                <header className="repo-head">
-                  <h3>{label}</h3>
-                  <code>{branch}</code>
-                </header>
-                {first
-                  .filter((x) => x.repo === repo)
-                  .map((x) => (
-                    <ItemCard
-                      key={x.id}
-                      release={r}
-                      item={x}
-                      preview={preview}
-                      activeItem={activeItem}
-                      onOpen={onOpen}
-                      onEdit={onEdit}
-                    />
-                  ))}
-              </section>
-            ))
-        : empty(
-            searchTerm && !preview
-              ? "没有符合条件的条目"
-              : visibleLane === "pending"
-                ? "没有待处理项"
-                : "此分组没有条目",
-          )}
-      {preview && out.length > 6 ? (
-        <a className="list-more" href={where("/queue", r)}>
-          {"查看全部 " + out.length + " 项"}
-        </a>
-      ) : null}
+      {search}
+      {out.length ? (
+        [
+          ["engine", "后端", "dev"],
+          ["chat", "前端", "main"],
+        ]
+          .filter(([k]) => out.some((x) => x.repo === k))
+          .map(([repo, label, branch]) => (
+            <section key={repo} className="repo-group">
+              <header className="repo-head">
+                <h3>{label}</h3>
+                <code>{branch}</code>
+              </header>
+              {out
+                .filter((x) => x.repo === repo)
+                .map((x) => (
+                  <ItemCard
+                    key={x.id}
+                    release={r}
+                    item={x}
+                    activeItem={activeItem}
+                    onOpen={onOpen}
+                    onEdit={onEdit}
+                  />
+                ))}
+            </section>
+          ))
+      ) : visibleRows.length ? (
+        <div className="blank">
+          {empty("没有符合条件的条目")}
+          {btn("清除筛选", onClear)}
+        </div>
+      ) : (
+        empty(visibleLane === "pending" ? "没有待处理项" : "此分组没有条目")
+      )}
     </section>
   );
 }
-function Readiness({ release: r, onVerify, onApprove }) {
-  const items = (r.items || []).filter(isOpen);
-  const picked = items.filter((x) => x.lane === "included");
-  const pending = items.filter((x) => x.lane === "pending").length;
-  const missing = picked.filter(
-    (x) =>
-      x.kind === "issue" &&
-      (!(x.resolved_by || []).length ||
-        !x.resolved_by.every((id) =>
-          picked.some((p) => p.id === id && p.kind === "pr"),
-        )),
-  ).length;
-  const batch = [...(r.records || [])]
+function Readiness({ release: r, admin, onVerify, onApprove, onUpload }) {
+  const rows = r.items.filter(isOpen);
+  const picked = rows.filter((x) => x.lane === "included");
+  const prs = new Set(picked.filter((x) => x.kind === "pr").map((x) => x.id));
+  const batch = [...r.records]
     .reverse()
     .find((t) => t.scope === "batch" && t.revision === r.revision);
+  const checks = [
+    ["待处理变更", rows.filter((x) => x.lane === "pending")],
+    [
+      "Issue 缺少已纳入的修复 PR",
+      picked.filter(
+        (x) =>
+          x.kind === "issue" &&
+          (!x.resolved_by?.length || x.resolved_by.some((id) => !prs.has(id))),
+      ),
+    ],
+    [
+      "前置 PR 未纳入",
+      picked.filter((x) => x.depends_on?.some((id) => !prs.has(id))),
+    ],
+    [
+      "PR 缺少提交 SHA",
+      picked.filter((x) => x.kind === "pr" && (!x.head || !x.base)),
+    ],
+  ].filter(([, items]) => items.length);
   const approved = r.status === "approved";
-  const havePr = picked.some((x) => x.kind === "pr");
-  const includedIssues = picked.filter((x) => x.kind === "issue").length;
-  const missingDeps = picked.filter((x) =>
-    (x.depends_on || []).some(
-      (id) => !picked.some((p) => p.id === id && p.kind === "pr"),
-    ),
-  ).length;
-  const missingSha = picked.filter(
-    (x) => x.kind === "pr" && (!x.head || !x.base),
-  ).length;
-  const stateLines = [
-    [
-      pending
-        ? "待处理项 " + pending + " 条"
-        : havePr
-          ? "变更范围已列齐"
-          : "尚未纳入 PR",
-      pending > 0 || !havePr,
-    ],
-    [
-      missing
-        ? missing + " 个 Issue 缺修复 PR"
-        : includedIssues
-          ? "Issue 已关联修复 PR"
-          : "本批无纳入的 Issue",
-      missing > 0,
-    ],
-    [
-      batch?.status === "pass"
-        ? "整批记录已提交"
-        : batch
-          ? "整批测试" + (results[batch.status] || "未测")
-          : "缺当前整批通过记录",
-      batch?.status !== "pass",
-    ],
-  ];
-  if (missingDeps) stateLines.push([missingDeps + " 项缺前置 PR", true]);
-  if (missingSha) stateLines.push([missingSha + " 条 PR 缺提交记录", true]);
-  const blocked = stateLines.some(([, wait]) => wait);
+  const blocked = !!checks.length || !prs.size || batch?.status !== "pass";
+  const dot = (ok) => (
+    <span className="check-dot" data-wait={!ok} aria-hidden="true" />
+  );
   return (
     <section className="readiness surface" aria-label="发版检查">
       <div className="section-head">
@@ -270,22 +322,52 @@ function Readiness({ release: r, onVerify, onApprove }) {
         )}
       </div>
       <ul className="checks">
-        {stateLines.map(([label, wait]) => (
+        <li>
+          {dot(prs.size)}
+          {prs.size ? (
+            "已纳入 PR"
+          ) : (
+            <a href={where("/queue", r)}>选择本批 PR →</a>
+          )}
+        </li>
+        {checks.map(([label, items]) => (
           <li key={label}>
-            <span
-              className="check-dot"
-              data-wait={String(wait)}
-              aria-hidden="true"
-            />
-            {label}
+            {dot(false)}
+            <details open={label !== "待处理变更" && items.length <= 3}>
+              <summary>
+                {label} · {items.length}
+              </summary>
+              {items.map((x) => (
+                <a
+                  key={x.id}
+                  className="issue-link"
+                  href={where("/queue", r, x.id)}
+                >
+                  {refName(x)} {x.title}
+                </a>
+              ))}
+            </details>
           </li>
         ))}
+        <li>
+          {dot(batch?.status === "pass")}
+          {batch?.status === "pass"
+            ? "当前修订整批通过"
+            : btn(
+                batch
+                  ? "整批" + results[batch.status] + " · 补交记录 →"
+                  : "补充整批测试记录 →",
+                onUpload,
+                "inline",
+              )}
+        </li>
       </ul>
-      {approved
-        ? btn("核对批准状态", onVerify)
-        : btn("批准当前批次", onApprove, blocked ? "" : "primary", {
-            disabled: blocked,
-          })}
+      {admin &&
+        (approved
+          ? btn("核对批准状态", onVerify)
+          : btn("批准当前批次", onApprove, blocked ? "" : "primary", {
+              disabled: blocked,
+            }))}
     </section>
   );
 }
@@ -315,6 +397,7 @@ function recordHeadline(r, t) {
     t.scope === "batch" ? "整批" : "单项",
     r.items.find((x) => x.id === t.item_id)?.title,
     date(t.created_at),
+    t.submitted_by,
   ]
     .filter(Boolean)
     .join(" / ");
@@ -480,7 +563,7 @@ function ReleaseHeader({ release: r, kind, onUpload, onCreate }) {
         返回版本总览
       </a>
     ) : (
-      btn("新建版本", onCreate, "primary")
+      onCreate && btn("新建版本", onCreate, "primary")
     );
   return (
     <section className="release-heading">
@@ -494,6 +577,7 @@ function ReleaseHeader({ release: r, kind, onUpload, onCreate }) {
         </div>
         {kind === "overview" && r.summary && txt(r.summary, "version-summary")}
         <p className="version-meta">
+          {kind === "overview" && r.source && <span>来源 {r.source}</span>}
           {kind !== "overview" && <span>{r.version}</span>}
           <span>{"修订 " + r.revision}</span>
           {r.approved_at && <span>{"批准于 " + date(r.approved_at)}</span>}
@@ -503,59 +587,13 @@ function ReleaseHeader({ release: r, kind, onUpload, onCreate }) {
     </section>
   );
 }
-function Workflow({ release: r }) {
-  const picked = (r.items || []).filter(
-    (x) => x.lane === "included" && isOpen(x),
-  ).length;
-  const pending = (r.items || []).filter(
-    (x) => x.lane === "pending" && isOpen(x),
-  ).length;
-  const batch = [...(r.records || [])]
-    .reverse()
-    .find((t) => t.scope === "batch" && t.revision === r.revision);
-  const steps = [
-    [
-      "候选范围",
-      pending
-        ? pending + " 项待处理"
-        : picked
-          ? picked + " 项已纳入"
-          : "尚未纳入条目",
-      pending ? "wait" : picked ? "done" : "idle",
-      where("/queue", r),
-    ],
-    [
-      "批次验收",
-      batch ? results[batch.status] : "缺整批记录",
-      batch?.status === "pass" ? "done" : "wait",
-      where("/evidence", r),
-    ],
-    [
-      "管理员审批",
-      r.status === "approved"
-        ? "已批准"
-        : r.status === "paused"
-          ? "已暂停"
-          : "未批准",
-      r.status === "approved" ? "done" : "idle",
-      "#release-gate",
-    ],
-  ];
-  return (
-    <nav className="workflow" aria-label="发版流程">
-      {steps.map(([title, status, tone, href], i) => (
-        <a key={title} href={href} className="workflow-step" data-state={tone}>
-          <span className="step-number">{String(i + 1)}</span>
-          <span>
-            <strong>{title}</strong>
-            <small>{status}</small>
-          </span>
-        </a>
-      ))}
-    </nav>
-  );
-}
-function ItemInspector({ release: r, activeItem, headingRef, onEdit }) {
+function ItemInspector({
+  release: r,
+  activeItem,
+  headingRef,
+  onEdit,
+  onUpload,
+}) {
   const x = (r.items || []).find((p) => isOpen(p) && p.id === activeItem);
   return (
     <aside className="item-inspector surface" aria-label="条目详情">
@@ -600,7 +638,11 @@ function ItemInspector({ release: r, activeItem, headingRef, onEdit }) {
               {x.base && txt("Base " + x.base, "meta")}
             </details>
           )}
-          {btn("编辑当前条目", () => onEdit(x), "primary")}
+          {x.source && txt("来源 " + x.source, "meta")}
+          <div className="actions">
+            {btn("编辑当前条目", () => onEdit(x), "primary")}
+            {btn("记录单项测试", () => onUpload(x))}
+          </div>
         </>
       ) : (
         <>
@@ -611,4 +653,4 @@ function ItemInspector({ release: r, activeItem, headingRef, onEdit }) {
     </aside>
   );
 }
-export { Queue, Readiness, Evidence, ReleaseHeader, Workflow, ItemInspector };
+export { Queue, Readiness, Evidence, ReleaseHeader, ItemInspector };

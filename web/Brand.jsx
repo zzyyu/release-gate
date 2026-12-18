@@ -10,19 +10,19 @@ export function Brand() {
           xmlns="http://www.w3.org/2000/svg"
         >
           <rect width="32" height="32" rx="7" fill="#1d1d1f" />
-          <circle cx="10" cy="11" r="3" stroke="#10a37f" strokeWidth="2" />
-          <circle cx="22" cy="11" r="3" stroke="#10a37f" strokeWidth="2" />
-          <circle cx="16" cy="22" r="3" stroke="#10a37f" strokeWidth="2" />
+          <circle cx="10" cy="11" r="3" stroke="#fff" strokeWidth="2" />
+          <circle cx="22" cy="11" r="3" stroke="#fff" strokeWidth="2" />
+          <circle cx="16" cy="22" r="3" stroke="#fff" strokeWidth="2" />
           <path
             d="M10 11L16 22M22 11L16 22M10 11L22 11"
-            stroke="#10a37f"
+            stroke="#fff"
             strokeWidth="1.5"
             strokeLinecap="round"
             opacity="0.5"
           />
-          <circle cx="10" cy="11" r="1.5" fill="#10a37f" />
-          <circle cx="22" cy="11" r="1.5" fill="#10a37f" />
-          <circle cx="16" cy="22" r="1.5" fill="#10a37f" />
+          <circle cx="10" cy="11" r="1.5" fill="#fff" />
+          <circle cx="22" cy="11" r="1.5" fill="#fff" />
+          <circle cx="16" cy="22" r="1.5" fill="#fff" />
         </svg>
       </span>
       <span>

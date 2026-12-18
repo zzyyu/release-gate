@@ -8,23 +8,27 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'platform-live-'));
 const bind='127.0.0.1:'+(process.env.DESK_TEST_PORT || '18604');
 const origin='http://'+bind, password='only-local-test-platform';
 (async()=>{
- const srv=spawn(cwd+'/target/debug/release-review-desk',[],{cwd,env:{...process.env,DESK_BIND:bind,DESK_ORIGIN:origin,DESK_ADMIN_PASSWORD:password,DESK_DB:tmp+'/db.sqlite'}});
+ const srv=spawn(cwd+'/target/debug/release-review-desk',[],{cwd,env:{...process.env,DESK_MCP_TOKEN:'',DESK_BIND:bind,DESK_ORIGIN:origin,DESK_ADMIN_PASSWORD:password,DESK_DB:tmp+'/db.sqlite'}});
  let browser;
  try{
   let ok=false;for(let i=0;i<45;i++){try{ok=(await fetch(origin+'/healthz')).ok;if(ok)break}catch{} await new Promise(r=>setTimeout(r,100));}
   assert.ok(ok);
   browser=await chromium.launch({executablePath:process.env.DESK_CHROMIUM_BINARY,headless:true});
-  const page=await browser.newPage({viewport:{width:1920,height:1080}}),errors=[];
+  const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[];
   page.on('pageerror',e=>errors.push(String(e)));
   for (const suffix of ['/queue','/evidence','/rules']){
-    await page.goto(origin+suffix); await page.getByRole('heading',{name:'管理员工作区'}).waitFor();
+    await page.goto(origin+suffix); await page.getByRole('heading',{name:'评审工作区'}).waitFor();
     assert.equal(await page.getByRole('link',{name:'测试证据',exact:true}).isVisible(),false);
   }
   await page.goto(origin+'/releases');await page.getByRole('heading',{name:'发版记录'}).waitFor();
-  await page.goto(origin);await page.getByRole('button',{name:'管理员登录'}).click();
+  await page.goto(origin);
+  await page.getByRole('button',{name:'账号登录'}).waitFor();
+  await page.screenshot({path:w+'/评审平台-登录.png'});
+  await page.getByRole('button',{name:'账号登录'}).click();
   await page.getByLabel('密码').fill('wrong-password');
   await page.getByRole('dialog').getByRole('button',{name:'登录'}).click();
   await page.getByRole('dialog').getByRole('alert').waitFor();
+
   await page.getByLabel('密码').fill(password);await page.getByRole('dialog').getByRole('button',{name:'登录'}).click();
   await page.getByRole('button',{name:'新建版本'}).click();
   await page.getByLabel('版本号').fill('v0.2.0-rc.1');
@@ -96,6 +100,58 @@ const origin='http://'+bind, password='only-local-test-platform';
   await page.getByRole('link',{name:'版本总览',exact:true}).click();await page.getByRole('heading',{name:'v0.2.0-rc.1'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'批准当前批次'}).isEnabled(),false);
   await page.screenshot({path:w+'/评审平台-版本总览.png'});
+  await page.locator('[data-lane=included]').click();
+  assert.equal(await page.locator('.changes tbody tr').count(),1);
+  await page.getByRole('button',{name:/补充整批/}).click();
+  assert.equal(await page.locator('[name=scope]').inputValue(),'batch');
+  await page.locator('[name=status]').selectOption('pass');
+  assert.equal(await page.locator('[name=engine_sha]').evaluate(x=>x.required),true);
+  await page.getByText('取消',{exact:true}).click();
+  await page.locator('.issue-link').filter({hasText:'PR #9'}).click();
+  await page.getByRole('heading',{level:2,name:'中断会话与回执'}).waitFor();
+  await page.getByText('记录单项测试').click();
+  assert.match(await page.locator('[name=item_id] option:checked').innerText(),/PR #9/);
+  await page.locator('[name=scope]').selectOption('batch');
+  assert.ok(await page.locator('[name=item_id]').isDisabled());
+  await page.getByText('取消',{exact:true}).click();
+  await page.getByLabel('筛选类型').selectOption('issue');
+  await page.getByText('清除筛选').click();
+  assert.equal(await page.locator('.queue-row').count(),1);
+  for(const width of [320,390,768,1080,1280]){
+    await page.setViewportSize({width,height:840});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,width);
+  }
+  await page.getByRole('link',{name:'返回版本总览'}).click();
+  await page.getByRole('heading',{name:'v0.2.0-rc.1'}).waitFor();
+  const more=[
+    ['工具调用超时','检查取消后的资源释放'],['附件预览','覆盖大图和空文件'],
+    ['租户配置缓存','核对过期策略'],['多窗口同步','确认未读计数一致'],
+    ['任务状态恢复','模拟服务重启'],['消息引用','核对原文跳转'],
+    ['审计日志导出','验证时区与分页'],['会话标题编辑','检查空白输入'],
+    ['对象存储重试','验证重复上传'],['长文本折叠','保留代码块格式'],
+    ['路由配置校验','检查无效地址提示'],['文件下载','验证中文文件名'],
+    ['后台任务清理','确认历史记录保留'],['快捷键冲突','避开输入法组合键'],
+    ['模型列表缓存','检查配置刷新'],['搜索结果定位','验证跨页跳转'],
+    ['服务健康探针','模拟依赖不可用'],['草稿恢复','验证切换会话后的内容'],
+    ['事件流断线续传','检查重复事件'],['侧栏宽度记忆','缩放后保持可读']
+  ];
+  for(const [i,[title,summary]] of more.entries()){
+    const repo=i%2?'OpenAgent.Chat':'OpenAgent';
+    await action({action:'add_item',release_id:rid,url:'https://github.com/philfanzhou/'+repo+'/pull/'+(500+i),
+      title,summary,lane:i%4===0?'excluded':'pending',head:String(1000000+i).padEnd(40,'a')});
+  }
+  await page.reload();
+  const inventory=page.locator('.changes tbody tr');
+  await inventory.last().waitFor();
+  assert.equal(await inventory.count(),25);
+  for(const width of [320,390,768,1080,1280,1440]){
+    await page.setViewportSize({width,height:900});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,width);
+  }
+  const count=await inventory.evaluateAll(rows=>rows.filter(row=>row.getBoundingClientRect().bottom<=innerHeight).length);
+  assert.ok(count>=20);
+  console.log('1440 x 900 visible rows:',count);
+  await page.screenshot({path:w+'/评审平台-长清单.png'});
   await action({action:'create_release',version:'v0.3.0-rc.1',summary:'切换测试用空版本'});
   await page.reload();await page.getByRole('combobox',{name:'切换待发版本'}).selectOption(String(rid));
   await page.getByRole('heading',{name:'v0.2.0-rc.1'}).waitFor();
@@ -114,9 +170,41 @@ const origin='http://'+bind, password='only-local-test-platform';
     await page.setViewportSize({width,height:840});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,width);
   }
+  await page.setViewportSize({width:1440,height:900});
+  await page.getByRole('link',{name:'用户管理'}).click();
+  await page.getByText('新建用户').click();
+  await page.getByLabel('用户名').fill('review-team');
+  await page.getByLabel('新密码').fill('temporary-test-password');
+  await page.getByText('保存',{exact:true}).click();
+  await page.getByText('review-team').waitFor();
+  await page.getByText('生成 MCP Key').click();
+  await page.getByLabel('Agent 名称').fill('nightly-qa');
+  await page.getByLabel(/允许创建/).check();
+  await page.getByLabel(/允许下载/).check();
+  await page.getByText('生成',{exact:true}).click();
+  const key=await page.getByLabel('新密钥').inputValue();
+  assert.ok(key.startsWith('rrd_'));
+  const requestTools=()=>page.request.post(origin+'/mcp',{headers:{Authorization:'Bearer '+key},data:{jsonrpc:'2.0',id:1,method:'tools/list'}});
+  const tools=(await (await requestTools()).json()).result.tools.map(t=>t.name);
+  assert.ok(['download_attachment','upload_test_record','get_context','update_release_item'].every(name=>tools.includes(name)));
+  await page.getByText('完成',{exact:true}).click();
+  await page.reload();
+  await page.getByText('nightly-qa').waitFor();
+  assert.ok(!(await page.content()).includes(key));
+  assert.ok(!(await page.locator('main').innerText()).includes('false'));
+  await page.screenshot({path:w+'/评审平台-用户管理.png'});
+  await page.getByText('撤销',{exact:true}).click();
+  await page.getByText('确认',{exact:true}).click();
+  await page.getByText('已撤销').waitFor();
+  assert.equal((await requestTools()).status(),401);
+  for(const width of [320,768,900,1280]){
+    await page.setViewportSize({width,height:840});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,width);
+  }
     await page.getByRole('button',{name:'退出',exact:true}).click();
-  await page.getByRole('heading',{name:'管理员工作区'}).waitFor();
+  await page.getByRole('heading',{name:'评审工作区'}).waitFor();
   assert.equal(await page.getByRole('link',{name:'审核规则',exact:true}).count(),0);
+
   assert.deepEqual(errors,[]);
   console.log('PASS: new routes, authentication, filters, PR details, compare attachments, private access, blocked approvals, version routing, stale evidence, mobile navigation, 5 widths');
  }catch(e){console.error(e);process.exitCode=1;}finally{if(browser)await browser.close();srv.kill();fs.rmSync(tmp,{recursive:true,force:true})}

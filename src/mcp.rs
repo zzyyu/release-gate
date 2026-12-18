@@ -6,7 +6,11 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{Actor, App, Error, mcp_auth, model_overview, perform};
+use crate::{
+    Actor, App, Error,
+    access::{Grant, grant},
+    model_overview, perform,
+};
 
 const VERSION: &str = "2025-11-25";
 const SUPPORTED: &[&str] = &[VERSION, "2025-06-18", "2025-03-26"];
@@ -50,7 +54,22 @@ fn descriptors() -> Value {
             }),
         )
     };
+    let id = json!({"type":"integer","minimum":1});
+    let page = json!({"type":"integer","minimum":0});
+    let mut patch = item(true)["properties"].take();
+    let fields = patch.as_object_mut().unwrap();
+    fields.remove("url");
+    fields.remove("title");
+    fields.insert("expected_revision".into(), id.clone());
+    fields.insert("item_id".into(), id.clone());
     json!([
+        {"name":"get_context","description":"Read configured GitHub repositories, target branches and review rules before collecting data.","inputSchema":schema(&[],json!({}))},
+        {"name":"list_releases","description":"Page through versions, status, revision and counts. offset starts at 0. limit defaults to 25, max 100.","inputSchema":schema(&[],json!({"offset":page,"limit":id}))},
+        {"name":"list_changes","description":"Read PRs and Issues including IDs, SHA, branches, dependencies and summaries. Optional kind and lane filters. Follow next_offset.","inputSchema":schema(&["release_id"],json!({"release_id":id,"offset":page,"limit":id,"kind":{"enum":["pr","issue"]},"lane":{"enum":["pending","included","excluded"]}}))},
+        {"name":"list_test_records","description":"Read test reports including revision, result, source and attachment IDs. Follow next_offset.","inputSchema":schema(&["release_id"],json!({"release_id":id,"item_id":id,"offset":page,"limit":id}))},
+        {"name":"get_release_history","description":"Read synchronized published releases.","inputSchema":schema(&[],json!({"offset":page,"limit":id}))},
+        {"name":"download_attachment","description":"Download evidence by attachment_id from list_test_records. Base64 chunk, offset in bytes. Repeat with next_offset until null, decode chunks separately.","inputSchema":schema(&["attachment_id"],json!({"attachment_id":id,"offset":page}))},
+        {"name":"update_release_item","description":"Patch an existing PR or Issue. Unspecified fields are retained. Changes invalidate previous acceptance. Refresh revision before testing.","inputSchema":schema(&["release_id","item_id","expected_revision"],patch)},
         {"name":"get_workbench","description":"Read draft release metadata, candidate items and current review rules.","inputSchema":schema(&[],json!({}))},
         {"name":"create_release","description":"Create a draft version in the workbench only, not a GitHub release.","inputSchema":schema(&["version"],json!({"version":{"type":"string","description":"Release version, e.g. v0.2.0-rc.1"},"summary":{"type":"string"}}))},
         {"name":"add_release_pr","description":"Track a GitHub PR in a draft release. Does not create, modify, or merge GitHub PRs.","inputSchema":item(true)},
@@ -131,20 +150,27 @@ fn matches_schema(value: &Value, definition: &Value) -> bool {
     }
 }
 
-fn remap_tool(name: &str, mut args: Map<String, Value>) -> Result<Option<Value>, Error> {
+fn remap_tool(name: &str, args: &mut Map<String, Value>) -> Result<Option<Value>, Error> {
     let tools = descriptors();
     let tool = tools
         .as_array()
         .and_then(|ts| ts.iter().find(|t| t["name"].as_str() == Some(name)))
         .ok_or_else(|| Error(StatusCode::BAD_REQUEST, "Unknown tool".to_string()))?;
-    if !matches_object(&args, &tool["inputSchema"]) {
+    if !matches_object(args, &tool["inputSchema"]) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
             "Unexpected, missing or invalid tool arguments".to_string(),
         ));
     }
     let operation = match name {
-        "get_workbench" => return Ok(None),
+        "get_workbench"
+        | "get_context"
+        | "list_releases"
+        | "list_changes"
+        | "list_test_records"
+        | "get_release_history"
+        | "download_attachment" => return Ok(None),
+        "update_release_item" => "change_item",
         "create_release" | "upload_test_record" => name,
         "add_release_pr" | "add_release_issue" => {
             let want = if name == "add_release_pr" {
@@ -170,7 +196,96 @@ fn remap_tool(name: &str, mut args: Map<String, Value>) -> Result<Option<Value>,
         _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown tool".to_string())),
     };
     args.insert("action".to_string(), json!(operation));
-    Ok(Some(Value::Object(args)))
+    Ok(Some(Value::Object(std::mem::take(args))))
+}
+
+fn allowed(g: &Grant, name: &str) -> bool {
+    match name {
+        "get_workbench" => true,
+        "create_release" | "add_release_pr" | "add_release_issue" | "upload_test_record" => g.write,
+        "update_release_item" => !g.legacy && g.write,
+        "list_changes"
+        | "list_test_records"
+        | "get_context"
+        | "list_releases"
+        | "get_release_history" => !g.legacy,
+        "download_attachment" => g.download,
+        _ => false,
+    }
+}
+fn read_tool(app: &App, name: &str, args: &Value) -> Result<Value, Error> {
+    use crate::{bad, integer};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    if name == "get_workbench" {
+        return model_overview(app);
+    }
+    if name == "download_attachment" {
+        let (mime, data) = app
+            .db
+            .lock()
+            .unwrap()
+            .evidence(integer(args, "attachment_id")?)?;
+        if offset > data.len() {
+            return Err(bad("附件偏移超出范围"));
+        }
+        let end = (offset + 48 * 1024).min(data.len());
+        return Ok(
+            json!({"mime":mime,"size":data.len(),"offset":offset,"next_offset":(end<data.len()).then_some(end),"data_base64":STANDARD.encode(&data[offset..end])}),
+        );
+    }
+    let limit = args["limit"].as_u64().unwrap_or(25).min(100) as usize;
+    let mut d = crate::desk(app)?;
+    let mut revision = Value::Null;
+    let mut rows = match name {
+        "get_context" => {
+            return Ok(
+                json!({"rules":d["rules"],"engine":{"repo":app.repos[0],"branch":app.branches[0]},"chat":{"repo":app.repos[1],"branch":app.branches[1]}}),
+            );
+        }
+        "list_releases" => {
+            let mut releases = std::mem::take(d["releases"].as_array_mut().unwrap());
+            for r in &mut releases {
+                for k in ["records", "items"] {
+                    let items = r.as_object_mut().unwrap().remove(k).unwrap_or_default();
+                    r[format!("{k}_count")] = json!(items.as_array().map_or(0, Vec::len));
+                }
+            }
+            releases
+        }
+        "get_release_history" => d["published"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default(),
+        "list_changes" | "list_test_records" => {
+            let r = d["releases"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r["id"] == args["release_id"])
+                .ok_or_else(|| bad("找不到版本"))?;
+            revision = r["revision"].clone();
+            let field = if name == "list_changes" {
+                "items"
+            } else {
+                "records"
+            };
+            let mut rows = std::mem::take(r[field].as_array_mut().unwrap());
+            rows.retain(|x| {
+                ["kind", "lane", "item_id"]
+                    .iter()
+                    .all(|k| args[*k].is_null() || args[*k] == x[*k])
+            });
+            rows
+        }
+        _ => return Err(bad("未知工具")),
+    };
+    let total = rows.len();
+    let end = offset.saturating_add(limit).min(total);
+    let data = rows.drain(offset.min(total)..end).collect::<Vec<_>>();
+    Ok(
+        json!({"revision":revision,"total":total,"next_offset":(end<total).then_some(end),"rows":data}),
+    )
 }
 
 pub async fn post(
@@ -184,13 +299,13 @@ pub async fn post(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !mcp_auth(&app, &headers) {
+    let Ok(grant) = grant(&app, &headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
         )
             .into_response();
-    }
+    };
     if headers
         .get("mcp-protocol-version")
         .is_some_and(|v| !v.to_str().is_ok_and(|v| SUPPORTED.contains(&v)))
@@ -235,7 +350,14 @@ pub async fn post(
                 "instructions":"Use the latest workbench rules and release revision. Report actual test evidence only. Administrator approval and GitHub writes are unavailable."})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":descriptors()}),
+        "tools/list" => {
+            let mut tools = descriptors();
+            tools
+                .as_array_mut()
+                .unwrap()
+                .retain(|t| allowed(&grant, t["name"].as_str().unwrap()));
+            json!({"tools":tools})
+        }
         "tools/call" => {
             let Value::Object(mut params) = params else {
                 return protocol_error(id, -32602, "Tool parameters must be an object");
@@ -251,10 +373,17 @@ pub async fn post(
                 Some(Value::Object(value)) => value,
                 _ => return protocol_error(id, -32602, "Tool arguments must be an object"),
             };
-            let response = match remap_tool(&name, args) {
+            if !allowed(&grant, &name) {
+                return protocol_error(id, -32602, "Tool unavailable for this key");
+            }
+            let mut args = args;
+            let response = match remap_tool(&name, &mut args) {
                 Err(e) => return protocol_error(id, -32602, &e.1),
-                Ok(None) => model_overview(&app),
-                Ok(Some(payload)) => perform(&app, payload, Actor::Mcp).await,
+                Ok(None) => read_tool(&app, &name, &Value::Object(args)),
+                Ok(Some(mut payload)) => {
+                    payload["_source"] = json!(grant.source);
+                    perform(&app, payload, Actor::Mcp).await
+                }
             };
             tool_result(response)
         }
@@ -266,6 +395,9 @@ pub async fn post(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn remap_tool(name: &str, mut args: Map<String, Value>) -> Result<Option<Value>, Error> {
+        super::remap_tool(name, &mut args)
+    }
 
     #[test]
     fn always_deny_privileged_or_unlisted_model_actions() {

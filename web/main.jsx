@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Access } from "./Access.jsx";
 import { Brand } from "./Brand.jsx";
 import { api, isOpen, pages, where } from "./shared.jsx";
 import {
@@ -8,7 +9,6 @@ import {
   Queue,
   Readiness,
   ReleaseHeader,
-  Workflow,
 } from "./screens.jsx";
 import {
   Approve,
@@ -39,7 +39,12 @@ function App() {
   const [itemId, setItemId] = useState(() =>
     route === "queue" ? Number(query.get("item")) || null : null,
   );
-  const [lane, setLane] = useState(null);
+  const [lane, setLane] = useState(
+    ["pending", "included", "excluded"].includes(query.get("lane"))
+      ? query.get("lane")
+      : null,
+  );
+  const [kind, setKind] = useState("all");
   const [repo, setRepo] = useState("all");
   const [search, setSearch] = useState("");
   const [evidenceId, setEvidenceId] = useState(null);
@@ -52,7 +57,11 @@ function App() {
   const nav = useRef(null),
     menuButton = useRef(null);
   const { desk, history, pageError, historyError, loading } = load;
-  const page = route === "rules" && !desk ? "overview" : route;
+  const admin = desk?.me.role === "admin";
+  const page =
+    (route === "users" && !admin) || (route === "rules" && !desk)
+      ? "overview"
+      : route;
   const label = pages.find((p) => p[0] === page)?.[2] || "版本总览";
   const r =
     desk?.releases.find((x) => String(x.id) === String(version)) ??
@@ -114,6 +123,7 @@ function App() {
     setItemId(null);
     setLane(null);
     setRepo("all");
+    setKind("all");
     setSearch("");
     setEvidenceId(null);
     window.history.replaceState(
@@ -122,10 +132,15 @@ function App() {
       where(window.location.pathname, next),
     );
   }
-  function selectItem(id) {
+  function selectItem(id, nextLane = activeLane) {
     setItemId(id);
+    setLane(nextLane);
     if (page === "queue")
-      window.history.replaceState(null, "", where("/queue", r, id));
+      window.history.replaceState(
+        null,
+        "",
+        where("/queue", r, id) + "&lane=" + nextLane,
+      );
     if (id) setFocus({ target: "item" });
   }
   async function mutate(action, message) {
@@ -143,6 +158,7 @@ function App() {
       setItemId(null);
       setEvidenceId(null);
       setRepo("all");
+      setKind("all");
       setSearch("");
       setModal(null);
       sessionStorage.removeItem("desk-version");
@@ -176,12 +192,23 @@ function App() {
     activeLane,
     activeItem: item?.id,
     queueFilter: repo,
+    kind,
+    onKind: (k) => {
+      setKind(k);
+      selectItem(null);
+    },
+    onClear: () => {
+      setSearch("");
+      setRepo("all");
+      setKind("all");
+      selectItem(null);
+    },
     searchTerm: search,
     onOpen: selectItem,
     onEdit: (x) => open("edit", x),
     onLane: (k) => {
       setLane(k);
-      selectItem(null);
+      selectItem(null, k);
     },
     onFilter: (k) => {
       setRepo(k);
@@ -199,22 +226,30 @@ function App() {
       <ReleaseHistory
         entries={history}
         error={historyError}
-        admin={!!desk}
+        admin={admin}
         mutate={mutate}
         notify={notify}
       />
     );
+  else if (page === "users") content = <Access me={desk.me} notify={notify} />;
   else if (page === "rules")
-    content = <Rules current={desk.rules} mutate={mutate} notify={notify} />;
+    content = (
+      <Rules
+        admin={admin}
+        current={desk.rules}
+        mutate={mutate}
+        notify={notify}
+      />
+    );
   else if (!desk)
     content = (
       <section className="signin">
         <h1>评审工作台</h1>
-        <h2>管理员工作区</h2>
+        <h2>评审工作区</h2>
         <p className="muted">{pageError || "登录后管理待发版本和验收证据。"}</p>
         <div className="bar">
           <button className="btn primary" onClick={() => open("login")}>
-            管理员登录
+            账号登录
           </button>
           <a href="/releases">查看发版记录</a>
         </div>
@@ -225,9 +260,11 @@ function App() {
       <section className="empty-state">
         <h1>没有待发版本</h1>
         <p className="muted">创建版本后，可添加待审的 PR 或 Issue。</p>
-        <button className="btn primary" onClick={create}>
-          新建版本
-        </button>
+        {admin && (
+          <button className="btn primary" onClick={create}>
+            新建版本
+          </button>
+        )}
       </section>
     );
   else
@@ -236,7 +273,7 @@ function App() {
         <ReleaseHeader
           release={r}
           kind={page}
-          onCreate={create}
+          onCreate={admin ? create : null}
           onUpload={() => open("upload")}
         />
         {page === "queue" ? (
@@ -246,6 +283,7 @@ function App() {
               release={r}
               activeItem={item?.id}
               headingRef={itemHeading}
+              onUpload={(x) => open("upload", x)}
               onEdit={(x) => open("edit", x)}
             />
           </div>
@@ -261,9 +299,8 @@ function App() {
           />
         ) : (
           <>
-            <Workflow release={r} />
             <div className="platform-grid">
-              <Queue release={r} preview />
+              <Queue key={r.id} {...queueProps} preview />
               <aside
                 className="platform-inspector"
                 id="release-gate"
@@ -271,6 +308,8 @@ function App() {
               >
                 <Readiness
                   release={r}
+                  admin={admin}
+                  onUpload={() => open("batch")}
                   onApprove={() => open("approve")}
                   onVerify={verify}
                 />
@@ -287,52 +326,56 @@ function App() {
         跳到正文
       </a>
       <div className="platform">
-        <aside id="workspace" className="workspace" aria-label="工作区">
-          <Brand />
-          <nav id="nav" ref={nav} aria-label="主导航">
-            {pages
-              .filter(
-                ([key]) =>
-                  !loading && (desk || key === "overview" || key === "history"),
-              )
-              .map(([key, path, title, icon]) => (
-                <a
-                  key={key}
-                  href={where(path, hasVersion(key) ? r : null)}
-                  aria-current={key === page ? "page" : undefined}
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="17"
-                    height="17"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.65"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d={icon} />
-                  </svg>
-                  <span>{title}</span>
-                  {r && key === "queue" && (
-                    <small className="nav-count">
-                      {
-                        r.items.filter((x) => x.lane === "pending" && isOpen(x))
-                          .length
-                      }
-                    </small>
-                  )}
-                </a>
-              ))}
-          </nav>
-          <div id="workspace-footer">
-            {desk && <span className="workspace-role">管理员工作区</span>}
-          </div>
-        </aside>
         <div className="platform-main">
           <header className="top">
             <div className="top-inner">
+              {" "}
+              <aside id="workspace" className="workspace" aria-label="工作区">
+                <Brand />
+                <nav id="nav" ref={nav} aria-label="主导航">
+                  {pages
+                    .filter(
+                      ([key]) =>
+                        !loading &&
+                        (key !== "users" || admin) &&
+                        (desk || key === "overview" || key === "history"),
+                    )
+                    .map(([key, path, title, icon]) => (
+                      <a
+                        key={key}
+                        href={where(path, hasVersion(key) ? r : null)}
+                        aria-current={key === page ? "page" : undefined}
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          width="17"
+                          height="17"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.65"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d={icon} />
+                        </svg>
+                        <span>{title}</span>
+                        {r && key === "queue" && (
+                          <small className="nav-count">
+                            {
+                              r.items.filter(
+                                (x) => x.lane === "pending" && isOpen(x),
+                              ).length
+                            }
+                          </small>
+                        )}
+                      </a>
+                    ))}
+                </nav>
+                <div id="workspace-footer">
+                  {desk && <span className="workspace-role">评审工作区</span>}
+                </div>
+              </aside>
               <button
                 ref={menuButton}
                 type="button"
@@ -372,6 +415,7 @@ function App() {
                 )}
               </div>
               <div id="auth">
+                {desk && <span className="account-name">{desk.me.name}</span>}
                 {!loading &&
                   (desk ? (
                     <button className="btn" onClick={logout}>
@@ -419,12 +463,24 @@ function App() {
           mutate={mutate}
           onSaved={(k) => {
             setLane(k);
-            selectItem(null);
+            setSearch("");
+            setKind("all");
+            setRepo("all");
+            selectItem(null, k);
           }}
         />
       )}
-      {r && modal?.name === "upload" && (
-        <Upload release={r} close={close} mutate={mutate} />
+      {r && ["upload", "batch"].includes(modal?.name) && (
+        <Upload
+          release={r}
+          item={modal.item}
+          batch={modal.name === "batch"}
+          close={close}
+          mutate={async (...args) => {
+            await mutate(...args);
+            setEvidenceId(null);
+          }}
+        />
       )}
       {r && modal?.name === "approve" && (
         <Approve release={r} close={close} mutate={mutate} />
