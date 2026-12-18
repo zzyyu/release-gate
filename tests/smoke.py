@@ -103,8 +103,63 @@ with tempfile.TemporaryDirectory() as storage:
         req("/api/action",{"action":"set_rules","selection":"fixture","review":"fixture","test":"fixture","release":"fixture"},admin=True)
         assert req("/api/desk",admin=True)[0]["releases"][0]["revision"]==4
         assert req("/api/public")[0] == {"releases":[]}
+        def access(action, **fields):
+            return req("/api/access",dict(action=action,**fields),admin=True)[0]
+        review_password="temporary-reviewer-password"
+        access("create_user",name="qa",role="reviewer",password=review_password)
+        def login_qa(pw):
+            return {"Cookie":req("/api/login",{"username":"qa","password":pw})[1]["Set-Cookie"].split(";",1)[0]}
+        qa=login_qa(review_password)
+        assert req("/api/desk",extra=qa)[0]["me"]["role"]=="reviewer"
+        req("/api/access",extra=qa,expected=403)
+        req("/api/access",{"action":"issue_key","name":"bad","write":True,"download":True},extra=qa,expected=403)
+        req("/api/action",{"action":"approve_release"},extra=qa,expected=403)
+        access("reset_password",name="qa",password=review_password+"2")
+        req("/api/desk",extra=qa,expected=401)
+        qa=login_qa(review_password+"2")
+        access("enable_user",name="qa",enabled=False)
+        req("/api/desk",extra=qa,expected=401)
+        access("enable_user",name="qa",enabled=True)
+        req("/api/desk",extra=qa,expected=401)
+        read=access("issue_key",name="reader",write=False,download=False)
+        writer=access("issue_key",name="ci",write=True,download=True)
+        meta=json.dumps(req("/api/access",admin=True)[0])
+        assert read["key"] not in meta and writer["key"] not in meta and "hash" not in meta
+        def call(key,name,**args):
+            return rpc("tools/call",{"name":name,"arguments":args},extra={"Authorization":"Bearer "+key["key"]})
+        def data(key,name,**args):
+            res=call(key,name,**args)
+            assert not res["result"]["isError"],res
+            return res["result"]["structuredContent"]["data"]
+        assert "error" in call(read,"create_release",version="1.1.0")
+        assert "error" in call(read,"download_attachment",attachment_id=attachment)
+        assert "error" in call(writer,"approve_release",release_id=rid)
+        assert data(read,"get_context")["chat"]["branch"]=="main"
+        assert data(read,"list_releases")["rows"][0]["revision"]==4
+        assert data(read,"list_changes",release_id=rid,limit=1)["next_offset"]==1
+        assert data(read,"list_changes",release_id=rid,offset=1)["rows"][0]["id"]==i["id"]
+        assert data(read,"get_release_history")["rows"]==[]
+        updated=data(writer,"update_release_item",release_id=rid,item_id=p["id"],expected_revision=4,summary="agent review")
+        assert updated["lane"]=="included" and updated["source"].endswith(":ci")
+        assert call(writer,"update_release_item",release_id=rid,item_id=p["id"],expected_revision=4,lane="excluded")["result"]["isError"]
+        blob=b"test log line\n"*7000
+        data(writer,"upload_test_record",release_id=rid,expected_revision=5,scope="item",item_id=p["id"],status="pass",label="ci",summary="test fixture",attachments=[{"name":"ci.log","data_base64":base64.b64encode(blob).decode()}])
+        record=data(read,"list_test_records",release_id=rid,item_id=p["id"])["rows"][-1]
+        assert record["submitted_by"].endswith(":ci")
+        offset=0
+        received=b""
+        while offset is not None:
+            part=data(writer,"download_attachment",attachment_id=record["attachments"][0]["id"],offset=offset)
+            received+=base64.b64decode(part["data_base64"])
+            offset=part["next_offset"]
+        assert received==blob
+        access("revoke_key",id=writer["id"])
+        rpc("tools/list",extra={"Authorization":"Bearer "+writer["key"]},expected=401)
         stop()
         start()
+        assert data(read,"list_releases")["rows"][0]["revision"]==5
+        rpc("tools/list",extra={"Authorization":"Bearer "+writer["key"]},expected=401)
+        assert req("/api/desk",extra=login_qa(review_password+"2"))[0]["me"]["name"]=="qa"
         assert tool("get_workbench",{})["releases"][0]["id"]==rid
         req("/api/desk",admin=True,expected=401)
         _,h=req("/api/login",{"password":password})

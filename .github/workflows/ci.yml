@@ -10,8 +10,36 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo test --locked
       - run: cargo build --locked
       - run: python3 tests/smoke.py target/debug/release-review-desk
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm run test:browser
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --tag release-review-desk:ci .
+      - name: Verify mounted volume, health, and permissions
+        run: |
+          docker volume create desk-ci
+          docker run -d --name desk-ci -p 127.0.0.1:18080:8080 \
+            -v desk-ci:/data -e DESK_REQUIRE_VOLUME=1 \
+            -e DESK_ORIGIN=http://127.0.0.1:18080 \
+            -e DESK_ADMIN_PASSWORD=temporary-ci-only-password \
+            release-review-desk:ci
+          trap 'docker logs desk-ci' ERR
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 2 http://127.0.0.1:18080/healthz
+          docker exec desk-ci stat -c %u /data/desk.sqlite | grep -x 10001
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/desk)" = 401
+          docker restart desk-ci
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 2 http://127.0.0.1:18080/healthz
