@@ -1,4 +1,6 @@
-# 模型调用 MCP
+# ReleaseGate MCP 接入
+
+初始化响应中的 `serverInfo.name` 为 `release-gate`。新签发的 Key 以 `releasegate_` 开头，已签发且未撤销的 Key 继续有效。
 
 端点：`POST /mcp`，Streamable HTTP（单次 JSON 响应，无会话或 SSE）。不需要给模型管理员账户，浏览器登录 Cookie 不能用于 MCP。模型客户端必须从自己的密钥库把独立的 MCP 令牌传入 `Authorization: Bearer …`。在远程部署时必须使用 HTTPS；不要把令牌放在 URL、提交记录、截图或模型消息里。浏览器发来的 `Origin` 只在与服务配置匹配时允许；原生 MCP 客户端通常不发送该头。
 

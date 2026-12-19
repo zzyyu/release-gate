@@ -346,7 +346,7 @@ pub async fn post(
                 VERSION
             };
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"release-review-desk","version":env!("CARGO_PKG_VERSION")},
+                "serverInfo":{"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")},
                 "instructions":"Use the latest workbench rules and release revision. Report actual test evidence only. Administrator approval and GitHub writes are unavailable."})
         }
         "ping" => json!({}),

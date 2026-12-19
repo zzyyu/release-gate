@@ -1,5 +1,5 @@
 {
-  "name": "release-review-desk",
+  "name": "release-gate",
   "private": true,
   "type": "module",
   "engines": {

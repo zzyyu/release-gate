@@ -21,8 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd -r -u 10001 -g desk -d /app -s /usr/sbin/nologin desk \
     && install -d -o desk -g desk -m 0700 /data
 WORKDIR /app
-COPY --from=backend /src/target/release/release-review-desk /usr/local/bin/release-review-desk
-COPY --chmod=755 deploy/container-entrypoint.sh /usr/local/bin/desk-entrypoint
+COPY --from=backend /src/target/release/release-gate /usr/local/bin/release-gate
+COPY --chmod=755 deploy/container-entrypoint.sh /usr/local/bin/release-gate-entrypoint
 ENV PORT=8080 DESK_DB=/data/desk.sqlite
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/desk-entrypoint"]
+ENTRYPOINT ["/usr/local/bin/release-gate-entrypoint"]

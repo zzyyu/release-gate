@@ -8,7 +8,7 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'platform-live-'));
 const bind='127.0.0.1:'+(process.env.DESK_TEST_PORT || '18604');
 const origin='http://'+bind, password='only-local-test-platform';
 (async()=>{
- const srv=spawn(cwd+'/target/debug/release-review-desk',[],{cwd,env:{...process.env,DESK_MCP_TOKEN:'',DESK_BIND:bind,DESK_ORIGIN:origin,DESK_ADMIN_PASSWORD:password,DESK_DB:tmp+'/db.sqlite'}});
+ const srv=spawn(cwd+'/target/debug/release-gate',[],{cwd,env:{...process.env,DESK_MCP_TOKEN:'',DESK_BIND:bind,DESK_ORIGIN:origin,DESK_ADMIN_PASSWORD:password,DESK_DB:tmp+'/db.sqlite'}});
  let browser;
  try{
   let ok=false;for(let i=0;i<45;i++){try{ok=(await fetch(origin+'/healthz')).ok;if(ok)break}catch{} await new Promise(r=>setTimeout(r,100));}
@@ -23,6 +23,9 @@ const origin='http://'+bind, password='only-local-test-platform';
   await page.goto(origin+'/releases');await page.getByRole('heading',{name:'发版记录'}).waitFor();
   await page.goto(origin);
   await page.getByRole('button',{name:'账号登录'}).waitFor();
+  assert.equal(await page.title(),'版本总览 · ReleaseGate');
+  assert.equal(await page.locator('.brand').innerText().then(t=>t.split(/\s+/)[0]),'ReleaseGate');
+  assert.equal(await page.locator('#breadcrumbs span').first().innerText(),'ReleaseGate');
   await page.screenshot({path:w+'/评审平台-登录.png'});
   await page.getByRole('button',{name:'账号登录'}).click();
   await page.getByLabel('密码').fill('wrong-password');
@@ -183,7 +186,7 @@ const origin='http://'+bind, password='only-local-test-platform';
   await page.getByLabel(/允许下载/).check();
   await page.getByText('生成',{exact:true}).click();
   const key=await page.getByLabel('新密钥').inputValue();
-  assert.ok(key.startsWith('rrd_'));
+  assert.ok(key.startsWith('releasegate_'));
   const requestTools=()=>page.request.post(origin+'/mcp',{headers:{Authorization:'Bearer '+key},data:{jsonrpc:'2.0',id:1,method:'tools/list'}});
   const tools=(await (await requestTools()).json()).result.tools.map(t=>t.name);
   assert.ok(['download_attachment','upload_test_record','get_context','update_release_item'].every(name=>tools.includes(name)));

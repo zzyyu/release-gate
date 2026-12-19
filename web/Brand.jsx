@@ -1,3 +1,5 @@
+export const productName = "ReleaseGate";
+
 export function Brand() {
   return (
     <a className="brand" href="/">
@@ -26,7 +28,7 @@ export function Brand() {
         </svg>
       </span>
       <span>
-        OpenAgent <span className="brand-sub">发版工作台</span>
+        {productName} <span className="brand-sub">发版评审工作台</span>
       </span>
     </a>
   );

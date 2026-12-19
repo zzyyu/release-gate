@@ -13,6 +13,6 @@ if [ "$(id -u)" = "0" ]; then
     # Railway mounts new volumes as root. Prepare this directory, not its contents.
     chown desk:desk /data
     chmod 700 /data
-    exec gosu desk /usr/local/bin/release-review-desk "$@"
+    exec gosu desk /usr/local/bin/release-gate "$@"
 fi
-exec /usr/local/bin/release-review-desk "$@"
+exec /usr/local/bin/release-gate "$@"

@@ -381,7 +381,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         repos,
         branches: ["dev".into(), "main".into()],
         client: reqwest::Client::builder()
-            .user_agent("release-review-desk")
+            .user_agent(env!("CARGO_PKG_NAME"))
             .timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,

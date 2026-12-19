@@ -1,12 +1,16 @@
-# Release Review Desk · 发版评审工作台
+# ReleaseGate · 发版评审工作台
 
-以 Agent 自动采集、人工评审为主的 React + Rust 工作台。把两个 GitHub 仓库的 PR / Issue、测试证据和人工发版批准放在同一个版本里。默认仓库是 OpenAgent（后端 `dev`）和 OpenAgent.Chat（前端 `main`），不修改现有工作台，也不向产品仓库写入。
+ReleaseGate 将前后端两个 GitHub 仓库的 PR、Issue 和测试证据归入同一待发版本。Agent 通过 MCP 录入变更和测试结果，管理员在网页核对后批准发版。工作台不会向产品仓库写入。
+
+默认评审 OpenAgent（后端 `dev`）和 OpenAgent.Chat（前端 `main`）。可通过环境变量更换仓库。
 
 ## 本地运行
 
 构建需要 Node.js 22.12+、Rust stable、C 编译器（编译 SQLite）。生产运行仍只需要 Rust 二进制：前端构建产物嵌入其中，不需要 Node 进程。bash / zsh：
 
 ```sh
+git clone https://github.com/zzyyu/release-gate.git
+cd release-gate
 npm ci
 npm run build
 export DESK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
@@ -16,6 +20,8 @@ cargo run --locked
 ```
 
 在 `http://127.0.0.1:8080` 打开工作台。初始用户名为 `admin`，密码取当前进程的 `DESK_ADMIN_PASSWORD`。请将密码保存在密钥管理器中，重启时复用。更换该变量并重启即可重置初始密码，公共访问只能读取 /releases 的发布历史。密码没有默认值。用于网络部署时，在 HTTPS 反向代理之后运行，配置 `DESK_ORIGIN=https://你的域名`，并把 SQLite 所在目录做成持久卷。默认仅监听本机；不要直接暴露 Rust HTTP 端口。部署必须只运行一个进程实例；管理员登录会话保存在进程内。
+
+已有部署升级时，启动命令中的可执行文件名改为 `release-gate`。继续使用原来的 `DESK_*` 配置、SQLite 数据卷和 MCP Key，无需迁移数据。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -51,7 +57,7 @@ npm run build
 cargo fmt --all -- --check
 cargo test --locked
 cargo build --locked
-python3 tests/smoke.py target/debug/release-review-desk
+python3 tests/smoke.py target/debug/release-gate
 ```
 
 如需重跑浏览器验收及截图（需要 Node.js）：

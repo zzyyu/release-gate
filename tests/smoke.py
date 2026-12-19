@@ -78,7 +78,9 @@ with tempfile.TemporaryDirectory() as storage:
         req("/mcp",expected=405)
         rpc("tools/list",expected=401)
         rpc("tools/list",model=True,extra={"Origin":"https://another.invalid"},expected=403)
-        assert rpc("initialize",{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}},model=True)["result"]["capabilities"]["tools"] is not None
+        init=rpc("initialize",{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}},model=True)["result"]
+        assert init["capabilities"]["tools"] is not None
+        assert init["serverInfo"]["name"] == "release-gate"
         rpc("notifications/initialized",model=True,notification=True,expected=202)
         tools={x["name"] for x in rpc("tools/list",{},model=True)["result"]["tools"]}
         assert tools=={"get_workbench","create_release","add_release_pr","add_release_issue","upload_test_record"},tools

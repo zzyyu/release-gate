@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Access } from "./Access.jsx";
-import { Brand } from "./Brand.jsx";
+import { Brand, productName } from "./Brand.jsx";
 import { api, isOpen, pages, where } from "./shared.jsx";
 import {
   Evidence,
@@ -92,7 +92,7 @@ function App() {
     void refresh();
   }, []);
   useEffect(() => {
-    document.title = label + " · OpenAgent";
+    document.title = label + " · " + productName;
   }, [label]);
   useEffect(() => {
     if (r) sessionStorage.setItem("desk-version", String(r.id));
@@ -244,7 +244,7 @@ function App() {
   else if (!desk)
     content = (
       <section className="signin">
-        <h1>评审工作台</h1>
+        <h1>{productName}</h1>
         <h2>评审工作区</h2>
         <p className="muted">{pageError || "登录后管理待发版本和验收证据。"}</p>
         <div className="bar">
@@ -388,7 +388,7 @@ function App() {
                 导航
               </button>
               <span id="breadcrumbs" className="breadcrumbs">
-                <span>OpenAgent</span>
+                <span>{productName}</span>
                 <span className="crumb-split" aria-hidden="true">
                   /
                 </span>

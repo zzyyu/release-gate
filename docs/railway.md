@@ -1,6 +1,6 @@
-# Railway 部署
+# 在 Railway 部署 ReleaseGate
 
-部署 React 分支的工作台服务，使用一实例、一块 SQLite 卷。不会接管旧工作台或导入旧数据。
+使用 `zzyyu/release-gate` 仓库的 Dockerfile，运行一个服务实例并挂载一块 SQLite 卷。
 
 1. 建立 Railway 项目和一个使用本仓库根目录 Dockerfile 的服务。使用开 PR 的分支预览，禁止让预览覆盖现有项目。
 2. 给服务挂一个持久卷，挂载点为 /data；把健康检查设置为 /healthz，副本数保持 1。生成 Railway 公网 HTTPS 域名，目标端口为 8080。

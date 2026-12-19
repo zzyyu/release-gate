@@ -174,7 +174,7 @@ pub async fn manage(
     let flag = |k: &str| v[k].as_bool().ok_or_else(|| bad("请选择权限或启用状态"));
     if op == "issue_key" {
         let name = required(&v, "name", 80)?;
-        let token = format!("rrd_{}", secret());
+        let token = format!("releasegate_{}", secret());
         let digest = Sha256::digest(token.as_bytes());
         let db = s.db.lock().unwrap();
         db.0.execute(
